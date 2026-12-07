@@ -9,6 +9,8 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
  * Entry point. The whole mechanic is server-authoritative: TACZ computes bullet spread on the server inside
  * {@code ModernKineticGunScriptAPI#shootOnce}, so the mod has to run where the shot is resolved (integrated server
@@ -19,6 +21,16 @@ import org.slf4j.LoggerFactory;
 public final class TaczDynamicAccuracy implements ModInitializer {
     public static final String MOD_ID = "tacz_dynamic_accuracy";
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+
+    // Temporary diagnostics: the first shots of a session are written to the game log.
+    // 临时诊断：一场游戏的前若干枪写进日志。
+    private static final AtomicInteger DEBUG_BUDGET = new AtomicInteger(80);
+
+    public static void debug(String format, Object... args) {
+        if (DEBUG_BUDGET.getAndDecrement() > 0) {
+            LOGGER.info("[taczda] " + format, args);
+        }
+    }
 
     @Override
     public void onInitialize() {

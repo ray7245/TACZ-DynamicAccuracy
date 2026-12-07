@@ -1,10 +1,13 @@
 package dev.caecorthus.taczda.spread;
 
+import com.tacz.guns.api.TimelessAPI;
 import com.tacz.guns.api.item.IGun;
 import com.tacz.guns.resource.CommonAssetsManager;
+import com.tacz.guns.resource.index.CommonGunIndex;
 import com.tacz.guns.resource.pojo.data.gun.GunData;
 import com.tacz.guns.resource.pojo.data.gun.GunRecoil;
 import com.tacz.guns.resource.pojo.data.gun.GunRecoilKeyFrame;
+import dev.caecorthus.taczda.TaczDynamicAccuracy;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.server.MinecraftServer;
@@ -92,14 +95,17 @@ public final class DynamicSpread {
         }
         IGun gun = IGun.getIGunOrNull(stack);
         if (gun == null) {
+            TaczDynamicAccuracy.debug("post no-gun shooter={}", shooter.getName().getString());
             return;
         }
         Identifier gunId = gun.getGunId(stack);
         if (gunId == null) {
+            TaczDynamicAccuracy.debug("post no-gun-id shooter={}", shooter.getName().getString());
             return;
         }
         GunData data = gunData(gunId);
         if (data == null) {
+            TaczDynamicAccuracy.debug("post no-data gun={}", gunId);
             return;
         }
 
@@ -116,6 +122,8 @@ public final class DynamicSpread {
         if (contribution > 0.0) {
             state.shots.addLast(new Shot(now, contribution));
         }
+        TaczDynamicAccuracy.debug("post gun={} contribution={} total={}",
+                gunId, contribution, total(state, decayRate(data), now));
     }
 
     /**
@@ -142,6 +150,10 @@ public final class DynamicSpread {
         long now = System.nanoTime();
         double rate = decayRate(data);
         purge(state, rate, now);
+        return total(state, rate, now);
+    }
+
+    private static double total(State state, double rate, long now) {
         double total = 0.0;
         for (Shot shot : state.shots) {
             total += Math.max(0.0, shot.amount() - rate * secondsSince(shot, now));
@@ -191,6 +203,13 @@ public final class DynamicSpread {
     }
 
     private static GunData gunData(Identifier gunId) {
+        // The server's CommonAssetsManager can have gun indexes but no separate gun-data map; the index carries
+        // the same GunData and is what TACZ's own shooting path uses. / 服务端的 CommonAssetsManager 可能只有
+        // gunIndex 没有单独的 gunData 表；index 里就带着同一份 GunData，TACZ 自己的射击路径也是用它。
+        CommonGunIndex index = TimelessAPI.getCommonGunIndex(gunId).orElse(null);
+        if (index != null) {
+            return index.getGunData();
+        }
         CommonAssetsManager manager = CommonAssetsManager.getInstance();
         return manager == null ? null : manager.getGunData(gunId);
     }

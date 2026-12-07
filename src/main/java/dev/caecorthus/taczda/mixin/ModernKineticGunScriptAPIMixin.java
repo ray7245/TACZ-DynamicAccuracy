@@ -2,6 +2,7 @@ package dev.caecorthus.taczda.mixin;
 
 import com.tacz.guns.item.ModernKineticGunScriptAPI;
 import com.tacz.guns.resource.pojo.data.gun.InaccuracyType;
+import dev.caecorthus.taczda.TaczDynamicAccuracy;
 import dev.caecorthus.taczda.spread.DynamicSpread;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.item.ItemStack;
@@ -23,7 +24,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 @Mixin(value = ModernKineticGunScriptAPI.class, remap = false)
 public abstract class ModernKineticGunScriptAPIMixin {
     /** How much the accumulated spread is amplified when applied. / 连射惩罚作用到散布时的放大倍数。 */
-    private static final double PENALTY_SCALE = 5.0;
+    private static final double PENALTY_SCALE = 10.0;
 
     @Shadow
     private LivingEntity shooter;
@@ -39,12 +40,15 @@ public abstract class ModernKineticGunScriptAPIMixin {
     private float taczda$applyAccumulatedSpread(float floor, float value) {
         float inaccuracy = Math.max(floor, value);
         if (!(shooter instanceof ServerPlayerEntity player)) {
+            TaczDynamicAccuracy.debug("apply non-player shooter={}", shooter == null ? "null" : shooter.getName().getString());
             return inaccuracy;
         }
-        if (InaccuracyType.getInaccuracyType(shooter) != InaccuracyType.AIM) {
+        InaccuracyType type = InaccuracyType.getInaccuracyType(shooter);
+        double spread = type == InaccuracyType.AIM ? DynamicSpread.penalty(player, itemStack) : -1.0;
+        TaczDynamicAccuracy.debug("apply type={} spread={} inaccuracy={}", type, spread, inaccuracy);
+        if (type != InaccuracyType.AIM) {
             return inaccuracy;
         }
-        double spread = DynamicSpread.penalty(player, itemStack);
         return spread <= 0.0 ? inaccuracy : (float) (inaccuracy * (1.0 + PENALTY_SCALE * spread));
     }
 }
