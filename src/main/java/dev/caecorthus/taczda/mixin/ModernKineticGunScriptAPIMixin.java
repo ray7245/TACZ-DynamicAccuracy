@@ -22,6 +22,9 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  */
 @Mixin(value = ModernKineticGunScriptAPI.class, remap = false)
 public abstract class ModernKineticGunScriptAPIMixin {
+    /** How much the accumulated spread is amplified when applied. / 连射惩罚作用到散布时的放大倍数。 */
+    private static final double PENALTY_SCALE = 5.0;
+
     @Shadow
     private LivingEntity shooter;
 
@@ -42,6 +45,6 @@ public abstract class ModernKineticGunScriptAPIMixin {
             return inaccuracy;
         }
         double spread = DynamicSpread.penalty(player, itemStack);
-        return spread <= 0.0 ? inaccuracy : (float) (inaccuracy * (1.0 + spread));
+        return spread <= 0.0 ? inaccuracy : (float) (inaccuracy * (1.0 + PENALTY_SCALE * spread));
     }
 }
