@@ -108,6 +108,9 @@ public final class DynamicSpread {
             TaczDynamicAccuracy.debug("post no-data gun={}", gunId);
             return;
         }
+        if (isShotgun(gunId)) {
+            return;
+        }
 
         long now = System.nanoTime();
         State state = state(player);
@@ -145,6 +148,9 @@ public final class DynamicSpread {
         }
         GunData data = gunData(gunId);
         if (data == null) {
+            return 0.0;
+        }
+        if (isShotgun(gunId)) {
             return 0.0;
         }
         long now = System.nanoTime();
@@ -212,6 +218,12 @@ public final class DynamicSpread {
         }
         CommonAssetsManager manager = CommonAssetsManager.getInstance();
         return manager == null ? null : manager.getGunData(gunId);
+    }
+
+    /** Shotguns are excluded from the accumulated spread. / 霰弹枪不吃连射惩罚。 */
+    private static boolean isShotgun(Identifier gunId) {
+        CommonGunIndex index = TimelessAPI.getCommonGunIndex(gunId).orElse(null);
+        return index != null && "shotgun".equals(index.getType());
     }
 
     /** Peak horizontal kick: largest absolute yaw key-frame value. / 水平后坐力：yaw 关键帧绝对值的峰值。 */
