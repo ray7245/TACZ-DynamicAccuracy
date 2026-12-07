@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "tacz_dynamic_accuracy",
+  "version": "${version}",
+  "name": "TACZ: Dynamic Accuracy",
+  "description": "Adds per-weapon accumulated spread to TACZ: every shot adds 0.5x the gun's horizontal recoil, the value decays smoothly to 0, and aimed inaccuracy is multiplied by (1 + spread). Server-side authoritative.",
+  "authors": [
+    "caecorthus"
+  ],
+  "license": "GPL-3.0",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "dev.caecorthus.taczda.TaczDynamicAccuracy"
+    ]
+  },
+  "mixins": [
+    "tacz_dynamic_accuracy.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.17.2",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*",
+    "tacz": ">=1.0.1"
+  }
+}

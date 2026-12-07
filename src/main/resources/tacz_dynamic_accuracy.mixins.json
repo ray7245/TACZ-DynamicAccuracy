@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.caecorthus.taczda.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "ModernKineticGunScriptAPIMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
