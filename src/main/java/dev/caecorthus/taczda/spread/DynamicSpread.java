@@ -11,6 +11,8 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.util.Identifier;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -20,25 +22,25 @@ import java.util.UUID;
  *
  * <p>Rules, as specified:
  * <ul>
- *   <li>A weapon starts at 0 every time it is taken out (the main-hand gun item appears/changes).</li>
- *   <li>Each shot adds {@code 0.5 * horizontalRecoil}.</li>
- *   <li>The value decays smoothly by {@code horizontalRecoil} every {@code 2 * verticalRecoil} seconds,
- *       i.e. at {@code horizontalRecoil / (2 * verticalRecoil)} per second, clamped at 0.</li>
- *   <li>While aiming, the gun's {@code aim} inaccuracy is multiplied by {@code (1 + spread)}.</li>
+ *   <li>A weapon starts empty every time it is taken out (the main-hand gun item appears/changes).</li>
+ *   <li>Each shot adds a contribution of {@code 0.5 * horizontalRecoil}.</li>
+ *   <li>Every contribution decays on its own, smoothly, taking
+ *       {@code 2 * verticalRecoil} seconds to reach 0, i.e. at
+ *       {@code contribution / (2 * verticalRecoil)} per second.</li>
+ *   <li>While aiming, the gun's {@code aim} inaccuracy is multiplied by {@code (1 + current total)}.</li>
  * </ul>
  *
- * <p>Horizontal recoil is the largest absolute yaw key-frame value, vertical recoil the largest positive pitch
- * key-frame value, both taken from the gun's base {@link GunData}. The decay is evaluated lazily from the
- * timestamp, so it is continuous rather than stepped per tick.
- * 连射惩罚状态：拿枪时归零，每枪加 {@code 0.5 * 水平后坐力}，并按
- * {@code 水平后坐力 / (2 * 垂直后坐力)} 每秒平滑衰减到 0；瞄准时 inaccuracy 乘以 {@code (1 + 惩罚)}。
- * 水平/垂直后坐力取 {@link GunData} 里 yaw 绝对值的峰值和 pitch 正值的峰值，衰减用时间戳惰性计算。
+ * <p>Because contributions decay independently, sustained fire reaches its maximum after
+ * {@code 2 * verticalRecoil} seconds instead of growing without bound: about
+ * {@code horizontalRecoil * verticalRecoil / (2 * shotInterval)} at full auto.
+ * 每发子弹的惩罚各自平滑衰减，历时 {@code 2 × 垂直后坐力} 秒回满到 0；
+ * 因此持续射击会在 {@code 2 × 垂直后坐力} 秒后达到最大值，而不是无限增长。
  */
 public final class DynamicSpread {
-    /** How much of the horizontal recoil each shot adds. / 每枪累计的水平后坐力比例。 */
+    /** How much of the horizontal recoil each shot contributes. / 每枪贡献的水平后坐力比例。 */
     private static final double SHOT_GAIN = 0.5;
-    /** Decay period is this many times the vertical recoil, in seconds. / 衰减周期 = 该系数 × 垂直后坐力（秒）。 */
-    private static final double DECAY_PERIOD_FACTOR = 2.0;
+    /** A contribution takes this many times the vertical recoil, in seconds, to fully recover. / 单发贡献回满耗时 = 该系数 × 垂直后坐力（秒）。 */
+    private static final double CONTRIBUTION_LIFETIME_FACTOR = 2.0;
 
     private static final Map<UUID, State> STATES = new HashMap<>();
 
@@ -47,9 +49,10 @@ public final class DynamicSpread {
 
     /**
      * Resets the accumulator whenever a gun is taken out: the main hand has no gun, its gun id changes, or the
-     * state was not holding anything before. / 每次把枪拿出来（手里没有枪、换成另一把枪、上一 tick 还没持枪）时归零。
+     * state was not holding anything before. / 每次把枪拿出来（手里没有枪、换成另一把枪、上一 tick 还没持枪）时清空。
      */
     public static void tick(MinecraftServer server) {
+        long now = System.nanoTime();
         for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
             State state = state(player);
             ItemStack stack = player.getMainHandStack();
@@ -57,25 +60,31 @@ public final class DynamicSpread {
             if (gun == null) {
                 state.holding = false;
                 state.gunId = null;
+                state.shots.clear();
                 continue;
             }
             Identifier gunId = gun.getGunId(stack);
             if (gunId == null) {
                 state.holding = false;
                 state.gunId = null;
+                state.shots.clear();
                 continue;
             }
             if (!state.holding || !gunId.equals(state.gunId)) {
                 state.holding = true;
                 state.gunId = gunId;
-                state.spread = 0.0;
-                state.lastNanos = System.nanoTime();
+                state.shots.clear();
+                continue;
+            }
+            GunData data = gunData(gunId);
+            if (data != null) {
+                purge(state, decayRate(data), now);
             }
         }
     }
 
     /**
-     * Adds this shot's gain; called after the shot resolved. / 一枪结算后累计本枪增益。
+     * Adds this shot's own contribution; called after the shot resolved. / 一枪结算后追加这一枪自己的惩罚值。
      */
     public static void onShot(LivingEntity shooter, ItemStack stack) {
         if (!(shooter instanceof ServerPlayerEntity player)) {
@@ -94,22 +103,24 @@ public final class DynamicSpread {
             return;
         }
 
-        State state = state(player);
         long now = System.nanoTime();
+        State state = state(player);
         if (!state.holding || !gunId.equals(state.gunId)) {
             state.holding = true;
             state.gunId = gunId;
-            state.spread = 0.0;
-            state.lastNanos = now;
+            state.shots.clear();
         }
 
-        state.spread = decayed(state, data, now) + SHOT_GAIN * horizontalRecoil(data);
-        state.lastNanos = now;
+        purge(state, decayRate(data), now);
+        double contribution = SHOT_GAIN * horizontalRecoil(data);
+        if (contribution > 0.0) {
+            state.shots.addLast(new Shot(now, contribution));
+        }
     }
 
     /**
-     * Current accumulated spread for the held gun, after applying time decay.
-     * 当前连射惩罚（已按时间衰减）；不在持枪状态或枪不一致时返回 0。
+     * Current accumulated spread for the held gun, with each contribution decayed independently.
+     * 当前连射惩罚：每一发的贡献各自衰减后求和；不在持枪状态或枪不一致时返回 0。
      */
     public static double penalty(ServerPlayerEntity player, ItemStack stack) {
         IGun gun = IGun.getIGunOrNull(stack);
@@ -129,9 +140,13 @@ public final class DynamicSpread {
             return 0.0;
         }
         long now = System.nanoTime();
-        state.spread = decayed(state, data, now);
-        state.lastNanos = now;
-        return state.spread;
+        double rate = decayRate(data);
+        purge(state, rate, now);
+        double total = 0.0;
+        for (Shot shot : state.shots) {
+            total += Math.max(0.0, shot.amount() - rate * secondsSince(shot, now));
+        }
+        return total;
     }
 
     public static void forget(ServerPlayerEntity player) {
@@ -146,15 +161,33 @@ public final class DynamicSpread {
         return STATES.computeIfAbsent(player.getUuid(), uuid -> new State());
     }
 
-    private static double decayed(State state, GunData data, long now) {
+    private static double secondsSince(Shot shot, long now) {
+        return Math.max(0.0, (now - shot.nanos()) / 1.0E9);
+    }
+
+    /** Drops contributions that have fully recovered. / 丢弃已经回满到 0 的贡献。 */
+    private static void purge(State state, double rate, long now) {
+        if (rate <= 0.0) {
+            return;
+        }
+        while (!state.shots.isEmpty()) {
+            Shot oldest = state.shots.peekFirst();
+            if (oldest.amount() - rate * secondsSince(oldest, now) <= 0.0) {
+                state.shots.pollFirst();
+            } else {
+                break;
+            }
+        }
+    }
+
+    private static double decayRate(GunData data) {
         double horizontal = horizontalRecoil(data);
         double vertical = verticalRecoil(data);
-        if (horizontal <= 0.0) {
+        if (horizontal <= 0.0 || vertical <= 0.0) {
             return 0.0;
         }
-        double rate = vertical > 1.0E-6 ? horizontal / (DECAY_PERIOD_FACTOR * vertical) : 0.0;
-        double elapsedSeconds = Math.max(0.0, (now - state.lastNanos) / 1.0E9);
-        return Math.max(0.0, state.spread - rate * elapsedSeconds);
+        double contribution = SHOT_GAIN * horizontal;
+        return contribution / (CONTRIBUTION_LIFETIME_FACTOR * vertical);
     }
 
     private static GunData gunData(Identifier gunId) {
@@ -193,10 +226,12 @@ public final class DynamicSpread {
         return peak;
     }
 
+    private record Shot(long nanos, double amount) {
+    }
+
     private static final class State {
         private boolean holding;
         private Identifier gunId;
-        private double spread;
-        private long lastNanos;
+        private final Deque<Shot> shots = new ArrayDeque<>();
     }
 }
